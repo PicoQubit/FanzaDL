@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -121,6 +121,26 @@ impl DmmClearKeyClient {
             }
         }
         Ok(keys)
+    }
+
+    /// Fetches the keys for `kids` with a single licence request, using the
+    /// first ClearKey pssh in the manifest only for its licence metadata.
+    pub async fn fetch_keys_for_kids(
+        &self,
+        auth_path: &Path,
+        mpd_url: &str,
+        kids: &BTreeSet<String>,
+    ) -> Result<ContentKeys> {
+        let mpd = self.fetch_mpd(mpd_url).await?;
+        let lists = clearkey_kid_lists(&mpd)?;
+        let pssh_kids = lists
+            .first()
+            .context("DMM manifest does not offer ClearKey")?;
+        let requested = replace_content_kids(pssh_kids, kids)?;
+
+        let (private_key, spki) = generate_ephemeral_key().await?;
+        let license = self.request_license(auth_path, &requested, &spki).await?;
+        unwrap_license(license, &requested, &private_key)
     }
 
     async fn fetch_mpd(&self, mpd_url: &str) -> Result<String> {
@@ -282,6 +302,20 @@ fn parse_clearkey_pssh(data: &[u8]) -> Result<Vec<Kid>> {
 
 fn content_kids(kids: &[Kid]) -> impl Iterator<Item = &Kid> {
     kids.iter().take_while(|kid| **kid != [0; KEY_LEN])
+}
+
+/// DMM's pssh lists the content KIDs, then an all-zero entry, then licence
+/// metadata packed into further entries. Only the content KIDs are replaced.
+fn replace_content_kids(pssh_kids: &[Kid], kids: &BTreeSet<String>) -> Result<Vec<Kid>> {
+    let mut requested = Vec::with_capacity(kids.len() + pssh_kids.len());
+    for kid in kids {
+        let mut bytes = [0; KEY_LEN];
+        hex::decode_to_slice(kid, &mut bytes).with_context(|| format!("Invalid KID {kid}"))?;
+        requested.push(bytes);
+    }
+    let metadata_start = content_kids(pssh_kids).count();
+    requested.extend_from_slice(&pssh_kids[metadata_start..]);
+    Ok(requested)
 }
 
 async fn generate_ephemeral_key() -> Result<(RsaPrivateKey, String)> {
