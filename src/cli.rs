@@ -2709,13 +2709,10 @@ async fn find_stream_keys(
                 continue;
             }
             match clearkey_client
-                .fetch_content_keys(auth_path, &stream.streaming_url)
+                .fetch_keys_for_kids(auth_path, &stream.streaming_url, kids)
                 .await
             {
-                Ok(keys) if kids.iter().all(|kid| keys.contains_key(kid)) => {
-                    return Ok((stream.streaming_url, keys));
-                }
-                Ok(_) => {}
+                Ok(keys) => return Ok((stream.streaming_url, keys)),
                 Err(err) => last_error = Some(err),
             }
         }
